@@ -1,4 +1,5 @@
 ﻿using System.Collections.Generic;
+using System.Linq;
 
 namespace ComputerAlgebra
 {
@@ -131,6 +132,18 @@ namespace ComputerAlgebra
             if (U.IsLogicOp)
                 return 0;
             return base.VisitUnary(U);
+        }
+
+        protected override Expression VisitCall(Call C)
+        {
+            if (C.Target is HermiteLutFunction lf)
+            {
+                Expression arg = C.Arguments.First();
+                if (!arg.DependsOn(x))
+                    return 0;
+                return Product.New(Call.New(lf.Derivative, arg), Visit(arg)).Evaluate();
+            }
+            return base.VisitCall(C);
         }
 
         protected override Expression VisitUnknown(Expression E)

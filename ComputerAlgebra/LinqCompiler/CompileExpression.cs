@@ -85,6 +85,11 @@ namespace ComputerAlgebra.LinqCompiler
             }
         }
 
+        private static readonly System.Reflection.MethodInfo LutEvalMethod =
+            typeof(CubicHermiteLut).GetMethod(nameof(CubicHermiteLut.Eval), new[] { typeof(double) });
+        private static readonly System.Reflection.MethodInfo LutEvalDerivMethod =
+            typeof(CubicHermiteLut).GetMethod(nameof(CubicHermiteLut.EvalDeriv), new[] { typeof(double) });
+
         protected override LinqExpr VisitPower(Power P)
         {
             // Handle some special cases.
@@ -95,7 +100,9 @@ namespace ComputerAlgebra.LinqCompiler
 
             LinqExpr l = ForArithmetic(Visit(P.Left));
             // More special cases.
-            if (P.Right.Equals(2))
+            if (P.Right.Equals(1.5))
+                return Int(P, LinqExpr.Multiply(l, Visit(Call.Sqrt(P.Left))));
+            else if (P.Right.Equals(2))
                 return Int(P, LinqExpr.Multiply(l, l));
             else if (P.Right.Equals(-1))
                 return Int(P, Reciprocal(l));
@@ -110,6 +117,14 @@ namespace ComputerAlgebra.LinqCompiler
 
         protected override LinqExpr VisitCall(Call C)
         {
+            if (C.Target is HermiteLutFunction lf)
+            {
+                LinqExpr arg = ForArithmetic(Visit(C.Arguments.First()));
+                return Int(C, LinqExpr.Call(
+                    LinqExpr.Constant(lf.Lut),
+                    lf.IsDeriv ? LutEvalDerivMethod : LutEvalMethod,
+                    arg));
+            }
             LinqExpr[] args = C.Arguments.Select(i => Visit(i)).ToArray();
             return Int(C, LinqExpr.Call(
                 target.Module.Compile(C.Target, args.Select(i => i.Type).ToArray()),
