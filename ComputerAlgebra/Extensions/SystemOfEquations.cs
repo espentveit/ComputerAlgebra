@@ -154,36 +154,60 @@ namespace ComputerAlgebra
         {
             // If we are full pivoting, we can consider any column after j.
             int maxj = FullPivoting ? Columns.Count - 1 : col;
+            int eqCount = equations.Count;
+            int colCount = Columns.Count;
 
             int besti = -1;
             int bestj = -1;
             Real score = Real.NegativeInfinity;
-            // To avoid computing the number of zeros unnecessarily, -1 means uncomputed.
             int zeros = -1;
+            int[] colZeros = null;
 
-            for (int i = row; i < equations.Count; ++i)
+            for (int i = row; i < eqCount; ++i)
             {
+                Equation eqi = equations[i];
                 for (int j = col; j <= maxj; ++j)
                 {
-                    // Check if we found a bigger pivot first.
-                    Real s = PivotScore(i, j, Columns, PivotConditions);
+                    Expression ij = eqi[Columns[j]];
+                    if (ij.EqualsZero())
+                        continue;
+
+                    Real s;
+                    if (ij is Constant C)
+                        s = Real.Abs(C.Value);
+                    else if (PivotConditions != null && ij.Evaluate(PivotConditions) is Constant C2)
+                        s = Real.Abs(C2.Value);
+                    else
+                        s = 0;
+
                     if (s > score)
                     {
                         score = s;
-                        // We don't know the tie-breaker cost yet.
                         zeros = -1;
                         besti = i;
                         bestj = j;
-                    } 
+                    }
                     else if (s > score / 8 && besti >= 0)
                     {
-                        // The pivots are close enough. If another pivot has fewer non-zero eliminations, we should use that instead.
+                        // Lazily compute column zero counts once for this pivot step (O(M*N) instead of O(M^2*N)).
+                        if (colZeros == null)
+                        {
+                            colZeros = new int[maxj - col + 1];
+                            for (int cj = col; cj <= maxj; ++cj)
+                            {
+                                Expression colExpr = Columns[cj];
+                                int cz = 0;
+                                for (int ci = row; ci < eqCount; ++ci)
+                                    if (equations[ci][colExpr].EqualsZero())
+                                        ++cz;
+                                colZeros[cj - col] = cz;
+                            }
+                        }
                         if (zeros == -1)
-                            zeros = PivotEliminationZeros(row, col, besti, bestj, Columns);
-                        int e = PivotEliminationZeros(row, col, i, j, Columns);
+                            zeros = (colCount - equations[besti].Count) + colZeros[bestj - col];
+                        int e = (colCount - eqi.Count) + colZeros[j - col];
                         if (e > zeros)
                         {
-                            // Don't update the score, so we don't repeatedly decay the score.
                             zeros = e;
                             besti = i;
                             bestj = j;
@@ -210,27 +234,62 @@ namespace ComputerAlgebra
             x[j2] = t;
         }
 
-        // Eliminate the pivot position from row t using row s.
-        private void Eliminate(int s, int t, Expression p, IEnumerable<Expression> Columns)
+        // Eliminate the pivot position from row t using row s (sparse + Constant fast-path).
+        private void Eliminate(int s, int t, Expression p, HashSet<Expression> Columns)
         {
             Equation T = equations[t];
-            if (T[p].EqualsZero())
+            Expression tp = T[p];
+            if (tp.EqualsZero())
                 return;
 
             Equation S = equations[s];
+            Expression sp = S[p];
 
-            // This is a pretty hot path, so avoid unnecessary evaluations.
-            Expression scale = Product.New(-1, T[p], Binary.Power(S[p], -1));
-            foreach (Expression j in Columns)
-                if (!S[j].EqualsZero())
-                    T[j] += Product.New(S[j], scale);
+            if (tp is Constant cTp && sp is Constant cSp)
+            {
+                Real scaleVal = -cTp.Value / cSp.Value;
+                Expression scaleExpr = null;
+                foreach (KeyValuePair<Expression, Expression> kv in S)
+                {
+                    Expression j = kv.Key;
+                    if (!Columns.Contains(j))
+                        continue;
+                    Expression sj = kv.Value;
+                    if (sj is Constant cSj)
+                    {
+                        Real delta = cSj.Value * scaleVal;
+                        Expression tj = T[j];
+                        if (tj is Constant cTj)
+                            T[j] = Constant.New(cTj.Value + delta);
+                        else
+                            T[j] = tj + Constant.New(delta);
+                    }
+                    else
+                    {
+                        if (scaleExpr == null)
+                            scaleExpr = Constant.New(scaleVal);
+                        T[j] += Product.New(sj, scaleExpr);
+                    }
+                }
+            }
+            else
+            {
+                Expression scale = Product.New(-1, tp, Binary.Power(sp, -1));
+                foreach (KeyValuePair<Expression, Expression> kv in S)
+                {
+                    Expression j = kv.Key;
+                    if (Columns.Contains(j))
+                        T[j] += Product.New(kv.Value, scale);
+                }
+            }
             T[p] = 0;
         }
 
         private void RowReduce(IList<Expression> Columns, bool FullPivoting, IEnumerable<Arrow> PivotConditions)
         {
             int row = 0;
-            List<Expression> elim = unknowns.Append(1).ToList();
+            HashSet<Expression> elim = new HashSet<Expression>(unknowns);
+            elim.Add(1);
             for (int _j = 0; _j < Columns.Count; ++_j)
             {
                 // Find the best pivot to use.
@@ -244,7 +303,7 @@ namespace ComputerAlgebra
                         Swap(Columns, _j, pivot.Item2);
 
                     Expression j = Columns[_j];
-                    elim = elim.Except(j).ToList();
+                    elim.Remove(j);
                     for (int i = row + 1; i < equations.Count; ++i)
                         Eliminate(row, i, j, elim);
 
@@ -282,11 +341,12 @@ namespace ComputerAlgebra
 
         private void BackSubstitute(IList<Expression> x)
         {
-            List<Expression> elim = unknowns.Append(1).ToList();
+            HashSet<Expression> elim = new HashSet<Expression>(unknowns);
+            elim.Add(1);
             for (int i = Math.Min(x.Count, equations.Count) - 1, _j = x.Count - 1; _j >= 0; --_j)
             {
                 Expression j = x[_j];
-                elim = elim.Except(j).ToList();
+                elim.Remove(j);
 
                 // While we still haven't reached a pivot row...
                 while (i >= 0 && x.Take(_j).All(j2 => equations[i][j2].EqualsZero()))
